@@ -1,0 +1,82 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      whisper:
+        description: "מודל זיהוי דיבור (small מדויק יותר, base קטן ומהיר יותר)"
+        type: choice
+        default: small
+        options: [small, base]
+
+env:
+  SHERPA: "1.13.8"
+  WHISPER: ${{ inputs.whisper || 'small' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Download speech library and offline models
+        run: |
+          set -euo pipefail
+          get() { curl -fL --retry 3 -o "$1" "$2"; }
+          A=app/src/main/assets
+          mkdir -p app/libs $A/whisper $A/tts-he $A/tessdata
+          R=https://github.com/k2-fsa/sherpa-onnx/releases/download
+
+          get app/libs/sherpa-onnx.aar "$R/v$SHERPA/sherpa-onnx-static-link-onnxruntime-$SHERPA.aar"
+
+          get /tmp/w.tar.bz2 "$R/asr-models/sherpa-onnx-whisper-$WHISPER.tar.bz2"
+          tar -xjf /tmp/w.tar.bz2 -C /tmp
+          W=/tmp/sherpa-onnx-whisper-$WHISPER
+          cp $W/$WHISPER-encoder.int8.onnx $A/whisper/encoder.onnx
+          cp $W/$WHISPER-decoder.int8.onnx $A/whisper/decoder.onnx
+          cp $W/$WHISPER-tokens.txt        $A/whisper/tokens.txt
+
+          for pair in he:heb en:eng; do
+            d=$A/tts-${pair%:*}; mkdir -p $d
+            H=https://huggingface.co/willwade/mms-tts-multilingual-models-onnx/resolve/main/${pair#*:}
+            get $d/model.onnx "$H/model.onnx"
+            get $d/tokens.txt "$H/tokens.txt"
+          done
+
+          T=https://github.com/tesseract-ocr/tessdata_fast/raw/main
+          get $A/tessdata/heb.traineddata "$T/heb.traineddata"
+          get $A/tessdata/eng.traineddata "$T/eng.traineddata"
+          du -sh $A/*
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Convert translation models and test them
+        run: |
+          pip install torch==2.4.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install "optimum[exporters]==1.23.3" transformers==4.45.2 onnxruntime==1.20.0 onnx==1.17.0 sentencepiece sacremoses "numpy<2"
+          python tools/prepare_models.py
+          python tools/shrink_tts.py app/src/main/assets/tts-*/model.onnx
+          du -sh app/src/main/assets/* app/src/main/assets/mt/*
+
+      - name: Build
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace
+          ls -lh app/build/outputs/apk/debug/*.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OfflineTranslator-apk
+          path: app/build/outputs/apk/debug/*.apk
+          compression-level: 9

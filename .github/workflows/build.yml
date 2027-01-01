@@ -65,7 +65,7 @@ jobs:
       - name: Convert translation models and test them
         run: |
           pip install torch==2.4.1 --index-url https://download.pytorch.org/whl/cpu
-          pip install "optimum[exporters]==1.23.3" transformers==4.45.2 onnxruntime==1.20.0 onnx==1.17.0 sentencepiece sacremoses "numpy<2"
+          pip install torch==2.4.1 "optimum[exporters]==1.23.3" transformers==4.45.2 onnxruntime==1.20.0 onnx==1.17.0 sentencepiece sacremoses "numpy<2"
           python tools/prepare_models.py
           python tools/shrink_tts.py app/src/main/assets/tts-*/model.onnx
           du -sh app/src/main/assets/* app/src/main/assets/mt/*

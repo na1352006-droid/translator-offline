@@ -5,7 +5,8 @@ import numpy as np
 import onnxruntime as ort
 import sentencepiece as spm
 from onnxruntime.quantization import QuantType, quantize_dynamic
-from huggingface_hub import hf_hub_download
+from huggingface_hub import hf_hub_download, snapshot_download
+from transformers import MarianMTModel, MarianTokenizer
 
 ASSETS = Path("app/src/main/assets/mt")
 MODELS = {
@@ -38,10 +39,23 @@ def translate(out, text):
         result.append(best)
     return "".join(words[i] for i in result[1:]).replace("▁", " ").strip()
 
+def fetch(repo, target):
+    """Downloads a model and re-saves it locally with PyTorch weights, whatever format the repo has."""
+    source = Path(snapshot_download(repo, ignore_patterns=["*.ot", "rust_model*", "flax*", "*.msgpack"]))
+    print(f"{repo} files: {sorted(f.name for f in source.iterdir())}", flush=True)
+    has_pt = (source / "model.safetensors").exists() or (source / "pytorch_model.bin").exists()
+    if not has_pt:  # TensorFlow weights only
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q",
+                        "tensorflow-cpu==2.17.1", "tf-keras==2.17.0"], check=True)
+    MarianMTModel.from_pretrained(source, from_tf=not has_pt).save_pretrained(target)
+    MarianTokenizer.from_pretrained(source).save_pretrained(target)
+
 for lang, (repo, sample) in MODELS.items():
     raw, out = Path(f"/tmp/onnx-{lang}"), ASSETS / lang
     out.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["optimum-cli", "export", "onnx", "--model", repo,
+    local = Path(f"/tmp/model-{lang}")
+    fetch(repo, local)
+    subprocess.run(["optimum-cli", "export", "onnx", "--model", str(local),
                     "--task", "text2text-generation", str(raw)], check=True)
     for name in ("encoder", "decoder"):
         quantize_dynamic(raw / f"{name}_model.onnx", out / f"{name}.onnx",
@@ -63,3 +77,4 @@ for lang, (repo, sample) in MODELS.items():
         sys.exit(f"empty translation for {lang}")
     (ASSETS / f"{lang}.spm").unlink()  # needed only for the test
     shutil.rmtree(raw)
+    shutil.rmtree(local)
